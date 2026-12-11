@@ -1,0 +1,26 @@
+Options -Indexes
+RewriteEngine On
+
+# Never serve source / config / metadata files
+<FilesMatch "^(\.env.*|Dockerfile|router\.php|render\.yaml|package(-lock)?\.json|.*\.(sql|md|yaml|yml|lock))$">
+  Require all denied
+</FilesMatch>
+
+# API: /api/v1/... -> front controller (path is read from REQUEST_URI)
+RewriteRule ^api/v1(/.*)?$ api/index.php [L,QSA]
+RewriteRule ^api/index\.php$ - [L]
+
+# Single-page app: unknown non-file URLs fall back to index.html (client-side routing)
+RewriteCond %{REQUEST_URI} !^/api/
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "DENY"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+  Header always set Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https://*.supabase.co; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+</IfModule>

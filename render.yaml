@@ -1,0 +1,19 @@
+# Render Blueprint: New + > Blueprint > select this repo.
+services:
+  - type: web
+    name: examora
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/v1/health
+    autoDeploy: false          # deployments are triggered by GitHub Actions after the tests pass
+    envVars:
+      - key: DATABASE_URL      # Supabase > Connect > Session pooler URI
+        sync: false
+      - key: TRUST_PROXY
+        value: "1"
+      - key: SUPABASE_URL      # optional: enables Supabase Storage for uploads
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: examora-uploads

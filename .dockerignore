@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+frontend/node_modules
+dist
+tests
+docs
+legacy
+uploads/*
+!uploads/.htaccess
+.env

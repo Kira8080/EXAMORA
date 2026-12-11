@@ -1,0 +1,656 @@
+openapi: 3.0.3
+info:
+  title: EXAMORA API
+  version: 1.2.0
+  description: |
+    REST API for the EXAMORA exam platform. Session cookie authentication (HttpOnly, SameSite=Lax, sessions stored in PostgreSQL).
+    Every non-GET request must send the `X-CSRF-Token` header (from `GET /auth/csrf`; also returned by login/register).
+    Errors are JSON `{"error": "message"}`; CSRF failures use HTTP 403 with `"code": "csrf_invalid"`. Roles: admin, staff, student.
+servers:
+  - url: /api/v1
+tags:
+  - name: System
+  - name: Auth
+  - name: Exams
+  - name: Questions
+  - name: Results
+  - name: Uploads
+  - name: Attempts
+  - name: Courses
+  - name: Analytics
+  - name: Users
+  - name: Notifications
+  - name: Jobs
+components:
+  securitySchemes:
+    sessionCookie: { type: apiKey, in: cookie, name: EXAMORA_SESSION }
+  schemas:
+    Error: { type: object, properties: { error: { type: string }, code: { type: string, description: "csrf_invalid for CSRF failures" } } }
+    Meta: { type: object, properties: { page: {type: integer}, per_page: {type: integer}, total: {type: integer}, pages: {type: integer} } }
+    User: { type: object, properties: { id: {type: integer}, name: {type: string}, email: {type: string}, role: {type: string, enum: [admin, staff, student]}, avatar_upload_id: {type: integer, nullable: true} } }
+    AuthResult: { type: object, properties: { user: { $ref: '#/components/schemas/User' }, csrf: {type: string} } }
+    Health: { type: object, properties: { status: {type: string}, database: {type: string}, service: {type: string}, version: {type: string}, time: {type: string} } }
+    Exam: { type: object, properties: { id: {type: integer}, title: {type: string}, course_code: {type: string, nullable: true}, exam_date: {type: string, nullable: true}, duration_minutes: {type: integer}, status: {type: string, enum: [draft, published, closed]}, total_marks: {type: number}, passing_percent: {type: integer}, shuffle_questions: {type: boolean}, question_count: {type: integer}, my_status: {type: string, nullable: true} } }
+    ExamPage: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Exam' } }, meta: { $ref: '#/components/schemas/Meta' } } }
+    Question: { type: object, properties: { id: {type: integer}, question_type: {type: string, enum: [mcq, true_false, short_answer, essay]}, prompt: {type: string}, options: {type: array, nullable: true, items: {type: string}}, marks: {type: number}, position: {type: integer}, correct_answer: {type: string, description: "Only for staff, or for students after submission"} } }
+    ExamDetail: { type: object, properties: { exam: { allOf: [ { $ref: '#/components/schemas/Exam' }, { type: object, properties: { questions: { type: array, items: { $ref: '#/components/schemas/Question' } }, has_submissions: {type: boolean} } } ] } } }
+    Attempt: { type: object, properties: { id: {type: integer}, exam_id: {type: integer}, exam_title: {type: string}, status: {type: string, enum: [in_progress, submitted, graded]}, deadline_at: {type: string}, server_time: {type: string}, score: {type: number, nullable: true}, total_marks: {type: number}, percent: {type: number, nullable: true}, passed: {type: boolean, nullable: true}, pending_manual: {type: boolean}, questions: { type: array, items: { $ref: '#/components/schemas/Question' } } } }
+    AttemptResult: { type: object, properties: { attempt: { $ref: '#/components/schemas/Attempt' } } }
+    Course: { type: object, properties: { id: {type: integer}, code: {type: string}, title: {type: string}, description: {type: string, nullable: true}, requires_approval: {type: boolean}, student_count: {type: integer}, pending_count: {type: integer}, enrollment_status: {type: string, nullable: true, enum: [pending, approved]} } }
+    CoursePage: { type: object, properties: { courses: { type: array, items: { $ref: '#/components/schemas/Course' } }, meta: { $ref: '#/components/schemas/Meta' } } }
+    Job: { type: object, properties: { id: {type: integer}, type: {type: string}, status: {type: string, enum: [queued, running, done, failed]}, has_result: {type: boolean}, error: {type: string, nullable: true} } }
+    JobResult: { type: object, properties: { job: { $ref: '#/components/schemas/Job' } } }
+  parameters:
+    page:
+      name: page
+      in: query
+      description: Page number (default 1)
+      schema: { type: string }
+    per_page:
+      name: per_page
+      in: query
+      description: Items per page (1-100)
+      schema: { type: string }
+    q:
+      name: q
+      in: query
+      description: Search text
+      schema: { type: string }
+    status:
+      name: status
+      in: query
+      description: Status filter
+      schema: { type: string }
+    course:
+      name: course
+      in: query
+      description: Course code
+      schema: { type: string }
+    sort:
+      name: sort
+      in: query
+      description: recent | name | date
+      schema: { type: string }
+    role:
+      name: role
+      in: query
+      description: Role filter
+      schema: { type: string }
+    unread:
+      name: unread
+      in: query
+      description: 1 = unread only
+      schema: { type: string }
+    after:
+      name: after
+      in: query
+      description: Last notification id already seen
+      schema: { type: string }
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: "Health check (also verifies the database connection)"
+      description: "Access: public."
+      responses:
+        '200': { description: "API and database up", content: { application/json: { schema: { $ref: '#/components/schemas/Health' } } } }
+        '503': { description: "Database unreachable", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /auth/csrf:
+    get:
+      tags: [Auth]
+      summary: "Issue a CSRF token for the current session"
+      description: "Access: public."
+      responses:
+        '200': { description: "{csrf}" }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: "Self-register as student or staff (5/hour/IP)"
+      description: "Access: public."
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: name,email,password,role" } }
+      responses:
+        '201': { description: "Account created, session started" }
+        '403': { description: "Role not self-registrable", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "Email already registered", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Validation error", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { description: "Rate limited", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: "Sign in (10 per 5 min per IP; the account locks for 15 min after 5 wrong passwords)"
+      description: "Access: public."
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: email,password" } }
+      responses:
+        '200': { description: "Session started", content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } } }
+        '401': { description: "Bad credentials", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: "Account inactive", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { description: "Rate limited or account locked", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: "Sign out"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200': { description: "Signed out" }
+  /auth/password:
+    post:
+      tags: [Auth]
+      summary: "Change own password"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: current_password,new_password" } }
+      responses:
+        '200': { description: "Changed" }
+        '403': { description: "Wrong current password", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Weak password", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: "Current user (re-read from the database on every request)"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200': { description: "{user, csrf}", content: { application/json: { schema: { $ref: '#/components/schemas/AuthResult' } } } }
+        '401': { description: "Not signed in or account suspended", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /exams:
+    get:
+      tags: [Exams]
+      summary: "List exams with server-side pagination, filters and sorting (students: published + approved enrolment; staff: own; admin: all)"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+        - $ref: '#/components/parameters/q'
+        - $ref: '#/components/parameters/status'
+        - $ref: '#/components/parameters/course'
+        - $ref: '#/components/parameters/sort'
+      responses:
+        '200': { description: "{data, meta}", content: { application/json: { schema: { $ref: '#/components/schemas/ExamPage' } } } }
+    post:
+      tags: [Exams]
+      summary: "Create an exam, optionally with questions, in one transaction"
+      description: "Access: admin, staff."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: title,course_code,exam_date,duration_minutes,passing_percent,shuffle_questions,status,questions[]" } }
+      responses:
+        '201': { description: "Created" }
+        '403': { description: "Course not owned", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Validation error", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /exams/{id}:
+    get:
+      tags: [Exams]
+      summary: "Exam details. Staff receive questions with correct answers; students never do"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "{exam}", content: { application/json: { schema: { $ref: '#/components/schemas/ExamDetail' } } } }
+        '404': { description: "Not found or not visible", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    patch:
+      tags: [Exams]
+      summary: "Update an exam (publishing needs questions; duration/course locked after attempts start)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: title,course_code,exam_date,duration_minutes,passing_percent,shuffle_questions,status" } }
+      responses:
+        '200': { description: "Updated" }
+        '404': { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "Locked", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Validation error", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    delete:
+      tags: [Exams]
+      summary: "Delete an exam (cascades questions and attempts)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "Deleted" }
+        '404': { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /exams/{id}/questions:
+    post:
+      tags: [Questions]
+      summary: "Add a question (mcq, true_false, short_answer, essay)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: question_type,prompt,options[],correct_answer,marks" } }
+      responses:
+        '201': { description: "Added" }
+        '409': { description: "Locked (attempts exist)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Validation error", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /exams/{id}/questions/import:
+    post:
+      tags: [Questions]
+      summary: "Copy questions from another exam you can edit (simple question bank)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: from_exam_id,question_ids[] (optional)" } }
+      responses:
+        '201': { description: "{imported}" }
+        '404': { description: "Source exam not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "Locked", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /questions/{id}:
+    patch:
+      tags: [Questions]
+      summary: "Update a question"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: question_type,prompt,options[],correct_answer,marks" } }
+      responses:
+        '200': { description: "Updated" }
+        '409': { description: "Locked", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Validation error", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    delete:
+      tags: [Questions]
+      summary: "Delete a question"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "Deleted" }
+        '409': { description: "Locked or last question of a published exam", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /exams/{id}/results:
+    get:
+      tags: [Results]
+      summary: "Paginated results of an exam (includes pending_grading count)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200': { description: "{data, meta, pending_grading}" }
+  /exams/{id}/materials:
+    get:
+      tags: [Uploads]
+      summary: "Study materials attached to an exam (paginated)"
+      description: "Access: any authenticated with access."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200': { description: "{materials, meta}" }
+  /exams/{id}/start:
+    post:
+      tags: [Attempts]
+      summary: "Start (or resume) an attempt; starts the server-side timer; questions are shuffled per attempt when enabled"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "{attempt} (no answers)", content: { application/json: { schema: { $ref: '#/components/schemas/AttemptResult' } } } }
+        '403': { description: "Not open yet", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: "Not visible / not enrolled", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "Already submitted", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /submissions/mine:
+    get:
+      tags: [Attempts]
+      summary: "My attempts, paginated"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200': { description: "{data, meta}" }
+  /submissions/{id}:
+    get:
+      tags: [Attempts]
+      summary: "Attempt details. Correct answers are revealed only after submission (or to staff)"
+      description: "Access: owner student, admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "{attempt}", content: { application/json: { schema: { $ref: '#/components/schemas/AttemptResult' } } } }
+        '404': { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /submissions/{id}/answers:
+    put:
+      tags: [Attempts]
+      summary: "Autosave answers"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: answers{questionId:value}" } }
+      responses:
+        '200': { description: "{saved}" }
+        '409': { description: "Submitted or time is up", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /submissions/{id}/submit:
+    post:
+      tags: [Attempts]
+      summary: "Submit and auto-grade (row-locked, exactly once). Essays wait for manual grading (status submitted)"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: answers{questionId:value} (optional)" } }
+      responses:
+        '200': { description: "{result:{score,total_marks,percent,passed,pending_manual}}" }
+        '409': { description: "Already submitted", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /submissions/{id}/grade:
+    put:
+      tags: [Attempts]
+      summary: "Grade essay answers manually; finalises the attempt when nothing is pending and notifies the student"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: marks{questionId:number}, feedback{questionId:text}" } }
+      responses:
+        '200': { description: "{result}" }
+        '404': { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "Not submitted yet", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Marks out of range", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /courses:
+    get:
+      tags: [Courses]
+      summary: "List courses with search and pagination (students see enrolment state)"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+        - $ref: '#/components/parameters/q'
+      responses:
+        '200': { description: "{courses, meta}", content: { application/json: { schema: { $ref: '#/components/schemas/CoursePage' } } } }
+    post:
+      tags: [Courses]
+      summary: "Create a course (optionally requiring enrolment approval)"
+      description: "Access: admin, staff."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: code,title,description,requires_approval" } }
+      responses:
+        '201': { description: "Created" }
+        '409': { description: "Duplicate code", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: "Validation error", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /courses/{id}:
+    patch:
+      tags: [Courses]
+      summary: "Update title, description or requires_approval"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: title,description,requires_approval" } }
+      responses:
+        '200': { description: "Updated" }
+        '404': { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /courses/{id}/enroll:
+    post:
+      tags: [Courses]
+      summary: "Enrol (or request to join when approval is required)"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "{status: approved|pending}" }
+    delete:
+      tags: [Courses]
+      summary: "Leave a course / cancel a request"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "OK" }
+  /courses/{id}/students:
+    get:
+      tags: [Courses]
+      summary: "Roster including pending requests"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "{students}" }
+  /courses/{id}/students/{studentId}/approve:
+    post:
+      tags: [Courses]
+      summary: "Approve a pending request (student is notified)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: studentId, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "Approved" }
+        '404': { description: "No pending request", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /courses/{id}/students/{studentId}:
+    delete:
+      tags: [Courses]
+      summary: "Remove a student or reject a request"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: studentId, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "Removed" }
+        '404': { description: "Not in course", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /analytics/overview:
+    get:
+      tags: [Analytics]
+      summary: "Aggregated metrics: totals, score distribution, monthly trend, per-exam averages"
+      description: "Access: admin, staff."
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200': { description: "Aggregates" }
+  /analytics/me:
+    get:
+      tags: [Analytics]
+      summary: "Personal statistics"
+      description: "Access: student."
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200': { description: "Aggregates" }
+  /users:
+    get:
+      tags: [Users]
+      summary: "User directory with filters and pagination"
+      description: "Access: admin."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+        - $ref: '#/components/parameters/q'
+        - $ref: '#/components/parameters/role'
+        - $ref: '#/components/parameters/status'
+      responses:
+        '200': { description: "{data, meta}" }
+    post:
+      tags: [Users]
+      summary: "Create a user with any role"
+      description: "Access: admin."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: name,email,password,role" } }
+      responses:
+        '201': { description: "Created" }
+        '409': { description: "Duplicate email", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /users/{id}:
+    patch:
+      tags: [Users]
+      summary: "Change role, status or reset the password (also unlocks the account); cannot modify yourself"
+      description: "Access: admin."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: role,status,password" } }
+      responses:
+        '200': { description: "Updated" }
+        '409': { description: "Own account", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: "Notifications with unread count"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+        - $ref: '#/components/parameters/unread'
+      responses:
+        '200': { description: "{data, unread_count, latest_id, meta}" }
+  /notifications/read:
+    post:
+      tags: [Notifications]
+      summary: "Mark notifications read (all, or ids[])"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: ids[] (optional)" } }
+      responses:
+        '200': { description: "OK" }
+  /notifications/stream:
+    get:
+      tags: [Notifications]
+      summary: "Server-Sent Events: pushes new notifications in real time (reconnects with Last-Event-ID)"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/after'
+      responses:
+        '200': { description: "text/event-stream" }
+  /uploads:
+    post:
+      tags: [Uploads]
+      summary: "Upload PNG/JPEG/WebP/PDF (max 2 MB, content sniffed). multipart: kind=avatar|exam_material, exam_id, file. Stored in Supabase Storage when configured"
+      description: "Access: any authenticated."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data: { schema: { type: object, properties: { kind: {type: string}, exam_id: {type: integer}, file: {type: string, format: binary} } } }
+      responses:
+        '201': { description: "Stored" }
+        '413': { description: "Too large", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '415': { description: "Type not allowed", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '502': { description: "Storage unavailable", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /uploads/{id}:
+    get:
+      tags: [Uploads]
+      summary: "Download a file (302 to a signed Supabase URL, or streamed from local disk)"
+      description: "Access: owner, admin, or user with exam access."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "File" }
+        '302': { description: "Redirect to signed URL" }
+        '404': { description: "Not found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /jobs/reports:
+    post:
+      tags: [Jobs]
+      summary: "Queue a CSV report job (processed by the background worker)"
+      description: "Access: admin, owner staff."
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, description: "Fields: exam_id" } }
+      responses:
+        '202': { description: "Queued" }
+  /jobs:
+    get:
+      tags: [Jobs]
+      summary: "List my jobs (admin: all)"
+      description: "Access: admin, staff."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200': { description: "{data, meta}" }
+  /jobs/{id}:
+    get:
+      tags: [Jobs]
+      summary: "Job status"
+      description: "Access: owner, admin."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "{job}", content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+  /jobs/{id}/download:
+    get:
+      tags: [Jobs]
+      summary: "Download the finished report as CSV"
+      description: "Access: owner, admin."
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "text/csv" }
+        '409': { description: "Not ready", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /jobs/run:
+    post:
+      tags: [Jobs]
+      summary: "Run the worker once now (for hosts without a separate worker)"
+      description: "Access: admin."
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200': { description: "{jobs_processed, attempts_auto_submitted}" }

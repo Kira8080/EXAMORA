@@ -1,0 +1,11 @@
+ALTER TABLE answers DROP COLUMN IF EXISTS feedback;
+ALTER TABLE exams DROP COLUMN IF EXISTS shuffle_questions;
+DELETE FROM questions WHERE question_type = 'essay';
+ALTER TABLE questions DROP CONSTRAINT IF EXISTS questions_question_type_check;
+ALTER TABLE questions ADD CONSTRAINT questions_question_type_check CHECK (question_type IN ('mcq','true_false','short_answer'));
+DROP INDEX IF EXISTS idx_enroll_status;
+ALTER TABLE enrollments DROP COLUMN IF EXISTS status;
+ALTER TABLE courses DROP COLUMN IF EXISTS requires_approval;
+ALTER TABLE users DROP COLUMN IF EXISTS locked_until;
+ALTER TABLE users DROP COLUMN IF EXISTS failed_logins;
+DROP TABLE IF EXISTS sessions;
